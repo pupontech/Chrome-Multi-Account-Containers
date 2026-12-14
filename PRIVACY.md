@@ -1,24 +1,18 @@
-# Privacy Policy for Chrome Multi-Account Containers
+# Privacy
 
-**Last Updated:** February 18, 2026
+Multi-Account Containers runs entirely in your browser. It has no server, sends nothing anywhere and contains no analytics.
 
-## 1. Data Collection
-**We do not collect, store, or transmit any of your personal data.** 
+## What it stores, locally
 
-The "Chrome Multi-Account Containers" extension is designed to be privacy-first. All processing happens locally on your device. We do not have servers, and we do not use third-party analytics scripts (such as Google Analytics).
+- Your containers (names and colors) and the sites you set to always open in a container.
+- For each container, the cookies of the sites it has used, so they can be put back when you switch to that container. These stay in the extension's local storage on your computer. Deleting a container deletes them.
 
-## 2. Permissions & Usage
+## Why it needs its permissions
 
-To function correctly, the extension requires certain permissions. Here is how they are used:
+- **Read and change data on all websites; cookies:** to save, remove and restore each container's cookies for a site.
+- **Block content / modify requests (declarativeNetRequest):** to stop a tab from sending or receiving another container's cookies, and to tell each page which container it is in.
+- **Observe requests and navigation (webRequest, webNavigation):** to see which sites a tab loads and which tab opened which, so the right container's sign-in is active.
+- **Tabs and tab groups:** to open tabs in a container and show containers as colored tab groups.
+- **Storage:** to keep the data listed above.
 
-*   **Read and modify your data on all websites (`<all_urls>`)**: This is strictly used to verify which "Container" a tab belongs to, and to swap authentication cookies accordingly. We do not track your browsing history.
-*   **Cookies**: Used to manage separate login sessions for different containers. Cookies are stored locally on your device and are never sent to us.
-*   **Storage**: Used to save your container preferences (colors, names, and site assignments) locally in your browser.
-
-## 3. Third-Party Services
-This extension does not integrate with any third-party services that track you.
-
-## 4. Contact
-The source code for this extension is open source and available for audit at [https://github.com/Credshields/Chrome-Multi-Account-Containers](https://github.com/Credshields/Chrome-Multi-Account-Containers).
-
-If you have any questions, you can open an issue on our GitHub repository.
+Source code: this repository.

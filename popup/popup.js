@@ -1,141 +1,150 @@
-// Popup Logic with Sub-View Navigation
+const NONE = 'none';
+let state = null;
+let activeTab = null;
 
-let currentMode = 'newTab'; // 'newTab', 'reopen', 'always'
-let containersData = {};
+async function send(message) {
+  const res = await chrome.runtime.sendMessage(message);
+  if (!res || !res.ok) throw new Error(res ? res.error : 'No answer from the extension.');
+  return res.result;
+}
 
-document.addEventListener('DOMContentLoaded', async () => {
-    // Load data
-    const cData = await chrome.storage.local.get("containers");
-    containersData = cData.containers || {};
+function showError(e) {
+  const el = document.getElementById('error');
+  el.textContent = e.message || String(e);
+  el.classList.remove('hidden');
+}
 
-    // Render Main List (always 'newTab' mode equivalent logic for shortcut)
-    renderList('container-list-main', 'newTab');
+function row({ color, name, meta, checked, onClick }) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'row';
+  const dot = document.createElement('span');
+  dot.className = `dot ${color}`;
+  const label = document.createElement('span');
+  label.className = 'label';
+  label.textContent = name;
+  btn.append(dot, label);
+  if (meta) {
+    const m = document.createElement('span');
+    m.className = 'meta';
+    m.textContent = meta;
+    btn.append(m);
+  }
+  if (checked) {
+    const c = document.createElement('span');
+    c.className = 'check';
+    c.textContent = '✓';
+    btn.append(c);
+  }
+  btn.addEventListener('click', () => onClick().catch(showError));
+  return btn;
+}
 
-    // Menu Event Listeners
-    document.getElementById('menu-new-tab').addEventListener('click', () => showSubView('newTab', 'Open a New Tab in...'));
-    document.getElementById('menu-reopen').addEventListener('click', () => showSubView('reopen', 'Reopen This Site in...'));
-    document.getElementById('menu-always').addEventListener('click', () => showSubView('always', 'Always Open This Site in...'));
+function containerEntries() {
+  return Object.entries(state.containers);
+}
 
-    // Direct Action
-    document.getElementById('menu-sort').addEventListener('click', sortTabs);
+function renderMain() {
+  const current = state.containers[state.current];
+  document.getElementById('current-dot').className = `dot ${current ? current.color : NONE}`;
+  document.getElementById('current-name').textContent = current ? current.name : 'No container';
 
-    // Search Main
-    document.getElementById('search-input').addEventListener('input', (e) => {
-        renderList('container-list-main', 'newTab', e.target.value);
-    });
+  const list = document.getElementById('open-list');
+  list.replaceChildren(...containerEntries().map(([cid, c]) => row({
+    color: c.color,
+    name: c.name,
+    meta: state.tabCounts[cid] ? `${state.tabCounts[cid]} tab${state.tabCounts[cid] === 1 ? '' : 's'}` : '',
+    onClick: async () => {
+      await send({ type: 'openTab', cid, windowId: activeTab.windowId });
+      window.close();
+    },
+  })));
 
-    // Manage
-    document.getElementById('manage-btn').addEventListener('click', () => window.location.href = 'manage.html');
+  const webPage = /^https?:/.test(activeTab.url || '');
+  document.getElementById('reopen-btn').classList.toggle('hidden', !webPage);
+  document.getElementById('assign-btn').classList.toggle('hidden', !state.host);
+  document.getElementById('actions-divider').classList.toggle('hidden', !webPage && !state.host);
+  if (state.host) {
+    const assigned = state.containers[state.assignment];
+    document.getElementById('assign-label').textContent = assigned
+      ? `${state.host} always opens in ${assigned.name}`
+      : `Always open ${state.host} in…`;
+  }
+}
 
-    // Back Button
-    document.getElementById('sub-back-btn').addEventListener('click', showMainView);
+function showSub(title, rows) {
+  document.getElementById('sub-title').textContent = title;
+  document.getElementById('sub-list').replaceChildren(...rows);
+  document.getElementById('main-view').classList.add('hidden');
+  document.getElementById('sub-view').classList.remove('hidden');
+}
 
-    // Info Icon
-    document.getElementById('info-icon').addEventListener('click', () => {
-        chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
-    });
+function showReopen() {
+  const rows = [
+    row({
+      color: NONE,
+      name: 'No container',
+      checked: state.current === NONE,
+      onClick: async () => {
+        await send({ type: 'reopenTab', tabId: activeTab.id, cid: NONE });
+        window.close();
+      },
+    }),
+    ...containerEntries().map(([cid, c]) => row({
+      color: c.color,
+      name: c.name,
+      checked: state.current === cid,
+      onClick: async () => {
+        await send({ type: 'reopenTab', tabId: activeTab.id, cid });
+        window.close();
+      },
+    })),
+  ];
+  showSub('Reopen this tab in', rows);
+}
 
-    // Credit Link
-    document.getElementById('credit-link').addEventListener('click', () => {
-        chrome.tabs.create({ url: 'https://credshields.com/' });
-    });
+function showAssign() {
+  const rows = [
+    row({
+      color: NONE,
+      name: "Don't always open in a container",
+      checked: !state.assignment,
+      onClick: async () => {
+        await send({ type: 'assignSite', host: state.host, cid: null });
+        await load();
+        showMain();
+      },
+    }),
+    ...containerEntries().map(([cid, c]) => row({
+      color: c.color,
+      name: c.name,
+      checked: state.assignment === cid,
+      onClick: async () => {
+        await send({ type: 'assignSite', host: state.host, cid });
+        await load();
+        showMain();
+      },
+    })),
+  ];
+  showSub(`Always open ${state.host} in`, rows);
+}
+
+function showMain() {
+  document.getElementById('sub-view').classList.add('hidden');
+  document.getElementById('main-view').classList.remove('hidden');
+}
+
+async function load() {
+  [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  state = await send({ type: 'getState', tabId: activeTab ? activeTab.id : undefined });
+  renderMain();
+}
+
+document.getElementById('reopen-btn').addEventListener('click', showReopen);
+document.getElementById('assign-btn').addEventListener('click', showAssign);
+document.getElementById('back-btn').addEventListener('click', showMain);
+document.getElementById('manage-btn').addEventListener('click', () => {
+  window.location.href = 'manage.html?popup=1';
 });
 
-function showSubView(mode, title) {
-    currentMode = mode;
-    document.getElementById('main-view').classList.add('hidden');
-    document.getElementById('sub-view').classList.remove('hidden');
-    document.getElementById('sub-title-text').innerText = title;
-
-    // Render sub list
-    renderList('container-list-sub', mode);
-}
-
-function showMainView() {
-    currentMode = 'newTab';
-    document.getElementById('sub-view').classList.add('hidden');
-    document.getElementById('main-view').classList.remove('hidden');
-}
-
-async function renderList(targetId, mode, filterText = '') {
-    const listElement = document.getElementById(targetId);
-    listElement.innerHTML = '';
-
-    // Color map
-    const colorMap = {
-        "blue": "#37adff", "orange": "#ff9400", "green": "#5b5b5b",
-        "pink": "#ff4bda", "purple": "#af51f5", "red": "#ff0039",
-        "yellow": "#ffea35", "teal": "#00cbb0", "grey": "#999"
-    };
-
-    Object.keys(containersData).forEach(key => {
-        const container = containersData[key];
-        if (filterText && !container.name.toLowerCase().includes(filterText.toLowerCase())) return;
-
-        const item = document.createElement('div');
-        item.className = 'container-item';
-        const dotColor = colorMap[container.color] || container.color;
-
-        item.innerHTML = `
-      <div class="color-circle" style="background-color: ${dotColor}"></div>
-      <div class="container-name">${container.name}</div>
-    `;
-
-        item.addEventListener('click', () => handleContainerClick(key, mode));
-        listElement.appendChild(item);
-    });
-}
-
-async function handleContainerClick(containerId, mode) {
-    if (mode === 'newTab') {
-        openInContainer(containerId);
-    } else if (mode === 'reopen') {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]) {
-            openInContainer(containerId, tabs[0].url);
-            chrome.tabs.remove(tabs[0].id);
-        }
-    } else if (mode === 'always') {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0] && tabs[0].url) {
-            const url = new URL(tabs[0].url);
-            const domain = url.hostname;
-            const data = await chrome.storage.local.get("siteContainerMap");
-            const map = data.siteContainerMap || {};
-
-            map[domain] = containerId;
-            await chrome.storage.local.set({ siteContainerMap: map });
-
-            // Allow user to confirm visual feedback? For now just go back.
-            showMainView();
-        }
-    }
-}
-
-function openInContainer(containerId, url = "chrome://newtab") {
-    chrome.runtime.sendMessage({
-        type: "OPEN_CONTAINER_TAB",
-        containerId: containerId,
-        url: url
-    });
-    window.close();
-}
-
-async function sortTabs() {
-    const tabs = await chrome.tabs.query({ currentWindow: true });
-    const cData = await chrome.storage.local.get("tabContainerMap");
-    const map = cData.tabContainerMap || {};
-
-    tabs.sort((a, b) => {
-        const cA = map[a.id] || "default";
-        const cB = map[b.id] || "default";
-        if (cA < cB) return -1;
-        if (cA > cB) return 1;
-        return 0;
-    });
-
-    for (let i = 0; i < tabs.length; i++) {
-        await chrome.tabs.move(tabs[i].id, { index: i });
-    }
-    window.close();
-}
+load().catch(showError);

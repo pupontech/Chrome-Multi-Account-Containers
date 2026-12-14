@@ -1,0 +1,7 @@
+{
+  "name": "mac-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node run-tests.mjs" },
+  "devDependencies": { "playwright": "1.57.0" }
+}
