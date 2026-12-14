@@ -156,7 +156,6 @@ function tagAction(cid) {
   };
 }
 
-const BLOCK = { type: 'block' };
 // Page loads go to a short "switching account" page instead of an error page; it swaps the
 // sign-in for its tab and then continues to the original address (hold/hold.js).
 const HOLD_FILTER = '^https?://.*$';
@@ -184,11 +183,6 @@ async function syncRules(s) {
     const notOwned = owned.length ? { excludedRequestDomains: owned } : {};
     rules.push({ id: id++, priority: 1, condition: { tabIds, ...notOwned }, action: STRIP_COOKIES });
     rules.push({ id: id++, priority: 2, condition: { tabIds, resourceTypes: ['main_frame'], regexFilter: HOLD_FILTER, ...notOwned }, action: HOLD });
-    // Frames: only block sites holding another container's sign-in, so ordinary embeds keep working.
-    const others = [...new Set([...transitioning, ...Object.entries(ownedBy).filter(([c]) => c !== cid).flatMap(([, list]) => list)])];
-    if (others.length) {
-      rules.push({ id: id++, priority: 2, condition: { tabIds, resourceTypes: ['sub_frame'], requestDomains: others }, action: BLOCK });
-    }
     rules.push({ id: id++, priority: 1, condition: { tabIds, resourceTypes: ['main_frame', 'sub_frame'] }, action: tagAction(cid) });
   }
 
@@ -199,7 +193,6 @@ async function syncRules(s) {
   if (foreignSites.length) {
     rules.push({ id: id++, priority: 1, condition: { requestDomains: foreignSites, excludedTabIds }, action: STRIP_COOKIES });
     rules.push({ id: id++, priority: 2, condition: { requestDomains: foreignSites, excludedTabIds, resourceTypes: ['main_frame'], regexFilter: HOLD_FILTER }, action: HOLD });
-    rules.push({ id: id++, priority: 2, condition: { requestDomains: foreignSites, excludedTabIds, resourceTypes: ['sub_frame'] }, action: BLOCK });
   }
   rules.push({ id: id++, priority: 1, condition: { excludedTabIds, resourceTypes: ['main_frame', 'sub_frame'] }, action: tagAction(NONE) });
 
@@ -499,11 +492,7 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
         return;
       }
     } else {
-      const list = (s.tabSites[tid] ||= []);
-      if (!list.includes(site)) {
-        list.push(site);
-        if (list.length > 40) list.splice(1, 1);
-      }
+      return; // embedded frames only ever get their cookies stripped by the rules
     }
 
     // Did this request leave with the right cookies? Not if the tab joined its container after it was sent,
@@ -521,17 +510,10 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
     const tab = await chrome.tabs.get(d.tabId).catch(() => null);
     debug('wrong-cookies request', d.type, d.url, 'tab', d.tabId, cid, 'owner', s.owners[site] || NONE, 'active', tab && tab.active);
     if (!tab) return;
-    const otherContainerSite = d.type === 'sub_frame' && (s.owners[site] || NONE) !== NONE && (s.owners[site] || NONE) !== cid;
-    if (tab.active || isNewTab(tid)) {
-      await claim(s, cid, [site]);
-      if (d.type === 'main_frame') {
-        // The page went to hold.html, which continues to d.url once the swap is done.
-      } else if (otherContainerSite && !recentlyRenavigated(s, tid, tab.url)) {
-        await chrome.tabs.reload(d.tabId).catch(() => {}); // that frame was blocked
-      }
-    } else if (d.type === 'main_frame' || otherContainerSite) {
-      s.stale[tid] = true;
-    }
+    // Main pages went to hold.html, which swaps the sign-in when the tab is in view and continues.
+    // Embedded frames from other sites just go without cookies: claiming or reloading for them
+    // makes pages with ads, captchas or cookie banners reload over and over.
+    if (d.type === 'main_frame' && !tab.active) s.stale[tid] = true;
     await saveSession(s);
   });
 }, { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame'] });
