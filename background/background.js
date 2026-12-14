@@ -157,6 +157,10 @@ function tagAction(cid) {
 }
 
 const BLOCK = { type: 'block' };
+// Page loads go to a short "switching account" page instead of an error page; it swaps the
+// sign-in for its tab and then continues to the original address (hold/hold.js).
+const HOLD_FILTER = '^https?://.*$';
+const HOLD = { type: 'redirect', redirect: { regexSubstitution: `chrome-extension://${chrome.runtime.id}/hold/hold.html#\\0` } };
 
 async function syncRules(s) {
   const tabsByContainer = {};
@@ -179,7 +183,7 @@ async function syncRules(s) {
     const owned = ownedBy[cid] || [];
     const notOwned = owned.length ? { excludedRequestDomains: owned } : {};
     rules.push({ id: id++, priority: 1, condition: { tabIds, ...notOwned }, action: STRIP_COOKIES });
-    rules.push({ id: id++, priority: 2, condition: { tabIds, resourceTypes: ['main_frame'], ...notOwned }, action: BLOCK });
+    rules.push({ id: id++, priority: 2, condition: { tabIds, resourceTypes: ['main_frame'], regexFilter: HOLD_FILTER, ...notOwned }, action: HOLD });
     // Frames: only block sites holding another container's sign-in, so ordinary embeds keep working.
     const others = [...new Set([...transitioning, ...Object.entries(ownedBy).filter(([c]) => c !== cid).flatMap(([, list]) => list)])];
     if (others.length) {
@@ -194,7 +198,8 @@ async function syncRules(s) {
   const foreignSites = [...new Set([...Object.keys(s.owners), ...transitioning])];
   if (foreignSites.length) {
     rules.push({ id: id++, priority: 1, condition: { requestDomains: foreignSites, excludedTabIds }, action: STRIP_COOKIES });
-    rules.push({ id: id++, priority: 2, condition: { requestDomains: foreignSites, excludedTabIds, resourceTypes: ['main_frame', 'sub_frame'] }, action: BLOCK });
+    rules.push({ id: id++, priority: 2, condition: { requestDomains: foreignSites, excludedTabIds, resourceTypes: ['main_frame'], regexFilter: HOLD_FILTER }, action: HOLD });
+    rules.push({ id: id++, priority: 2, condition: { requestDomains: foreignSites, excludedTabIds, resourceTypes: ['sub_frame'] }, action: BLOCK });
   }
   rules.push({ id: id++, priority: 1, condition: { excludedTabIds, resourceTypes: ['main_frame', 'sub_frame'] }, action: tagAction(NONE) });
 
@@ -519,8 +524,8 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
     const otherContainerSite = d.type === 'sub_frame' && (s.owners[site] || NONE) !== NONE && (s.owners[site] || NONE) !== cid;
     if (tab.active || isNewTab(tid)) {
       await claim(s, cid, [site]);
-      if (d.type === 'main_frame' && d.method === 'GET' && !recentlyRenavigated(s, tid, d.url)) {
-        await chrome.tabs.update(d.tabId, { url: d.url }).catch(() => {});
+      if (d.type === 'main_frame') {
+        // The page went to hold.html, which continues to d.url once the swap is done.
       } else if (otherContainerSite && !recentlyRenavigated(s, tid, tab.url)) {
         await chrome.tabs.reload(d.tabId).catch(() => {}); // that frame was blocked
       }
@@ -570,8 +575,26 @@ function newContainerId() {
   return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
-async function handleMessage(s, msg) {
+async function handleMessage(s, msg, sender = {}) {
   switch (msg.type) {
+    case 'resume': {
+      // From hold.html: make this tab's container own the site, then the page continues there.
+      const tabId = sender.tab ? sender.tab.id : msg.tabId;
+      const site = siteOfUrl(msg.url || '');
+      if (tabId === undefined || !site) return false;
+      const tid = String(tabId);
+      if (!s.tabMap[tid] && isNewTab(tid)) {
+        const t = await chrome.tabs.get(tabId).catch(() => null);
+        if (t && t.openerTabId !== undefined && containerOf(s, t.openerTabId) !== NONE) await assignTab(s, tabId, containerOf(s, t.openerTabId));
+      }
+      const cid = containerOf(s, tid);
+      debug('resume', tabId, cid, msg.url);
+      await claim(s, cid, [site]);
+      s.tabSites[tid] = [site];
+      delete s.stale[tid];
+      await saveSession(s);
+      return true;
+    }
     case 'getState': {
       let tab = null;
       if (msg.tabId !== undefined) tab = await chrome.tabs.get(msg.tabId).catch(() => null);
@@ -650,7 +673,7 @@ async function deleteContainer(s, cid) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  serial(async () => handleMessage(await ready(), msg)).then(
+  serial(async () => handleMessage(await ready(), msg, sender)).then(
     (result) => sendResponse({ ok: true, result }),
     (e) => sendResponse({ ok: false, error: String(e?.message || e) }),
   );

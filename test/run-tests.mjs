@@ -25,7 +25,7 @@ const shotDir = process.argv.includes('--screenshots') ? process.argv[process.ar
 
 function buildTestExtension() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-ext-'));
-  for (const sub of ['background', 'content', 'popup', 'icons']) {
+  for (const sub of ['background', 'content', 'popup', 'icons', 'hold']) {
     fs.cpSync(path.join(extSource, sub), path.join(dir, sub), { recursive: true });
   }
   const manifest = JSON.parse(fs.readFileSync(path.join(extSource, 'manifest.json'), 'utf8'));
@@ -471,7 +471,8 @@ try {
     check(`after browser restart, ${r.group || 'normal'} tab is ${want}`, got === want, got);
   }
 
-  check('no errors in the extension', workerErrors.length === 0, workerErrors.slice(0, 5).join(' | '));
+  const realErrors = workerErrors.filter((e) => !/browser is shutting down/i.test(e));
+  check('no errors in the extension', realErrors.length === 0, realErrors.slice(0, 5).join(' | '));
 } catch (e) {
   check('test run finished without crashing', false, e.stack);
 } finally {

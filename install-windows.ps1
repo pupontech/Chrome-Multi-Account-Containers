@@ -23,7 +23,7 @@ $ErrorActionPreference = 'Stop'
 $source = $PSScriptRoot
 $target = Join-Path $env:LOCALAPPDATA 'MultiAccountContainers'
 
-$parts = 'manifest.json', 'background', 'content', 'popup', 'icons', 'LICENSE'
+$parts = 'manifest.json', 'background', 'content', 'popup', 'icons', 'hold', 'LICENSE'
 foreach ($part in $parts) {
     if (-not (Test-Path (Join-Path $source $part))) { throw "Missing '$part' next to this script. Run it from the extension folder." }
 }
