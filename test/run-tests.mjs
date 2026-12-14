@@ -319,6 +319,18 @@ try {
   const grouped = await sw(async (id) => { const t = await chrome.tabs.get(id); return t.groupId === -1 ? null : (await chrome.tabGroups.get(t.groupId)).title; }, child);
   check('pop-up is in the Work tab group', grouped === 'Work', grouped);
 
+  // --- 8b. a link that opens in a new focused tab and redirects (like Splashtop's Connect) ---
+  await activate(work);
+  const child2 = await sw(async (opener, u) => (await chrome.tabs.create({ openerTabId: opener, url: u, active: true })).id, work, `${app}/sso`);
+  await sleep(300);
+  await settle(child2);
+  await sleep(500);
+  await settle(child2);
+  const child2Url = await tabUrl(child2);
+  const child2User = await serverUser(child2).catch((e) => `error: ${e.message}`);
+  check('new focused tab from Work loads (not left blocked) and is signed in as bob-sso', child2User === 'bob-sso', `${child2User} at ${child2Url}`);
+  await sw((id) => chrome.tabs.remove(id), child2);
+
   // --- 9. "Always open this site in" ----------------------------------------
   await sw(() => self.__test.send({ type: 'assignSite', host: 'app.beta.test', cid: 'personal' }));
   const betaTab = await sw(async (u) => (await chrome.tabs.create({ url: u })).id, `${beta}/`);

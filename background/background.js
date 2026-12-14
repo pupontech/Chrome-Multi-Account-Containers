@@ -381,7 +381,7 @@ async function inheritContainer(s, tabId, openerTabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab && (tab.pendingUrl || tab.url);
   if (!tab || !siteOfUrl(url || '')) return;
-  if (tab.active) {
+  if (tab.active || isNewTab(String(tabId))) {
     await claim(s, parent, [siteOfUrl(url)]);
     if (!recentlyRenavigated(s, String(tabId), url)) await chrome.tabs.update(tabId, { url }).catch(() => {});
   } else {
@@ -390,7 +390,11 @@ async function inheritContainer(s, tabId, openerTabId) {
   }
 }
 
+const createdAt = {}; // tabId -> ms, set the moment a tab appears (before any queued work)
+const isNewTab = (tid) => Date.now() - (createdAt[tid] || 0) < 15000;
+
 chrome.tabs.onCreated.addListener((tab) => {
+  createdAt[String(tab.id)] = Date.now();
   debug('created', tab.id, 'opener', tab.openerTabId);
   if (tab.incognito) return;
   serial(async () => {
@@ -413,6 +417,7 @@ chrome.tabs.onRemoved.addListener((tabId) => serial(async () => {
   delete s.tabSites[tid];
   delete s.stale[tid];
   delete s.assignedAt[tid];
+  delete createdAt[tid];
   await saveSession(s);
   if (wasContainer) await syncRules(s);
 }));
@@ -467,6 +472,13 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
   serial(async () => {
     const s = await ready();
     const tid = String(d.tabId);
+    // A link opened from a container tab can start loading before the "new tab" events are handled.
+    if (d.type === 'main_frame' && !s.tabMap[tid] && isNewTab(tid)) {
+      const t = await chrome.tabs.get(d.tabId).catch(() => null);
+      if (t && t.openerTabId !== undefined && containerOf(s, t.openerTabId) !== NONE) {
+        await assignTab(s, d.tabId, containerOf(s, t.openerTabId));
+      }
+    }
     const cid = containerOf(s, tid);
 
     const before = JSON.stringify([s.tabSites[tid], s.stale[tid]]);
@@ -505,7 +517,7 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
     debug('wrong-cookies request', d.type, d.url, 'tab', d.tabId, cid, 'owner', s.owners[site] || NONE, 'active', tab && tab.active);
     if (!tab) return;
     const otherContainerSite = d.type === 'sub_frame' && (s.owners[site] || NONE) !== NONE && (s.owners[site] || NONE) !== cid;
-    if (tab.active) {
+    if (tab.active || isNewTab(tid)) {
       await claim(s, cid, [site]);
       if (d.type === 'main_frame' && d.method === 'GET' && !recentlyRenavigated(s, tid, d.url)) {
         await chrome.tabs.update(d.tabId, { url: d.url }).catch(() => {});
@@ -520,6 +532,23 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
 }, { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame'] });
 
 // A background tab got "signed out" responses because another container had its site: reload it when it is used.
+chrome.webRequest.onErrorOccurred.addListener((d) => {
+  if (d.tabId < 0 || d.type !== 'main_frame' || d.error !== 'net::ERR_BLOCKED_BY_CLIENT' || d.method !== 'GET') return;
+  const site = siteOfUrl(d.url);
+  if (!site) return;
+  serial(async () => {
+    const s = await ready();
+    const tid = String(d.tabId);
+    const tab = await chrome.tabs.get(d.tabId).catch(() => null);
+    if (!tab) return;
+    if (!tab.active && !isNewTab(tid)) { s.stale[tid] = true; await saveSession(s); return; }
+    const cid = containerOf(s, tid);
+    debug('blocked page, loading again', d.url, cid);
+    await claim(s, cid, [site]);
+    if (!recentlyRenavigated(s, tid, d.url)) await chrome.tabs.update(d.tabId, { url: d.url }).catch(() => {});
+  });
+}, { urls: ['<all_urls>'], types: ['main_frame'] });
+
 chrome.webRequest.onCompleted.addListener((d) => {
   if (d.tabId < 0 || !STALE_STATUS.has(d.statusCode)) return;
   const site = siteOfUrl(d.url);
